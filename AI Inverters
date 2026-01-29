@@ -1,0 +1,211 @@
+import streamlit as st
+import yfinance as yf
+from newsapi import NewsApiClient
+from textblob import TextBlob
+from openai import OpenAI
+import matplotlib.pyplot as plt
+import pandas as pd
+
+# =============================
+# 1. CONFIGURATION
+# =============================
+st.set_page_config(
+    page_title="AI Invest Pro",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
+
+# =============================
+# 2. API KEYS (SAFE)
+# =============================
+def get_key(name):
+    try:
+        return st.secrets[name]
+    except:
+        return None
+
+NEWS_API_KEY = get_key("NEWS_API_KEY")
+OPENAI_API_KEY = get_key("OPENAI_API_KEY")
+
+client = OpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
+
+# =============================
+# 3. ASSET UNIVERSE
+# =============================
+ASSETS = {
+    "Gold": "GC=F",
+    "Silver": "SI=F",
+    "S&P 500": "^GSPC",
+    "Tech ETF (XLK)": "XLK",
+    "Banking ETF (KBE)": "KBE",
+    "Bitcoin": "BTC-USD"
+}
+
+# =============================
+# 4. DATA FUNCTIONS
+# =============================
+@st.cache_data(ttl=1800)
+def get_market_data(ticker):
+    stock = yf.Ticker(ticker)
+    info = stock.fast_info
+    hist = stock.history(period="7d")
+
+    if hist.empty:
+        return None
+
+    current = info.last_price
+    prev = info.previous_close
+    change = ((current - prev) / prev) * 100
+
+    return current, prev, change, hist
+
+
+@st.cache_data(ttl=3600)
+def get_news_sentiment(asset, api_key):
+    if not api_key:
+        return 0, []
+
+    newsapi = NewsApiClient(api_key=api_key)
+    res = newsapi.get_everything(
+        q=asset,
+        language="en",
+        sort_by="relevancy",
+        page_size=5
+    )
+
+    score = 0
+    headlines = []
+
+    for a in res["articles"]:
+        text = f"{a['title']} {a['description'] or ''}"
+        score += TextBlob(text).sentiment.polarity
+        headlines.append(a["title"])
+
+    avg = score / len(headlines) if headlines else 0
+    return avg, headlines
+
+
+@st.cache_data(ttl=3600)
+def ai_analysis(asset, price, change, sentiment, _client):
+    if not _client:
+        return "⚠️ OpenAI API key missing."
+
+    prompt = f"""
+You are a senior investment strategist.
+
+Asset: {asset}
+Price: ${price:.2f}
+24h Change: {change:.2f}%
+News Sentiment: {sentiment:.2f}
+
+Give a conservative, professional assessment.
+
+Format EXACTLY:
+Verdict: Buy / Hold / Sell
+Risk Level: Low / Medium / High
+Rationale: (Max 2 sentences)
+"""
+
+    response = _client.responses.create(
+        model="gpt-4.1-mini",
+        input=prompt,
+        max_output_tokens=120
+    )
+
+    return response.output_text
+
+
+# =============================
+# 5. SIDEBAR
+# =============================
+st.sidebar.title("⚙️ Control Panel")
+selected_asset = st.sidebar.selectbox(
+    "Select Asset",
+    list(ASSETS.keys())
+)
+
+if st.sidebar.button("🔄 Refresh Data"):
+    st.cache_data.clear()
+
+st.sidebar.markdown("---")
+st.sidebar.caption("AI Invest Pro v1.0")
+
+# =============================
+# 6. MAIN DASHBOARD
+# =============================
+st.title("🚀 AI Investment Dashboard")
+st.markdown("Institutional-grade insights powered by AI")
+
+ticker = ASSETS[selected_asset]
+
+# ---- Data Fetch ----
+data = get_market_data(ticker)
+sentiment, headlines = get_news_sentiment(selected_asset, NEWS_API_KEY)
+
+if not data:
+    st.error("Market data unavailable.")
+    st.stop()
+
+price, prev, change, history = data
+
+# =============================
+# 7. METRICS ROW
+# =============================
+c1, c2, c3 = st.columns(3)
+c1.metric("Current Price", f"${price:.2f}")
+c2.metric("Previous Close", f"${prev:.2f}")
+c3.metric("24h Change", f"{change:.2f}%", delta=f"{change:.2f}%")
+
+# =============================
+# 8. CHART + AI ANALYSIS
+# =============================
+left, right = st.columns([1.4, 1])
+
+with left:
+    st.subheader("📈 7-Day Price Trend")
+    fig, ax = plt.subplots()
+    ax.plot(history.index, history["Close"])
+    ax.set_xlabel("Date")
+    ax.set_ylabel("Price")
+    ax.grid(alpha=0.3)
+    st.pyplot(fig)
+
+with right:
+    st.subheader("🤖 AI Investment Verdict")
+    ai_text = ai_analysis(
+        selected_asset,
+        price,
+        change,
+        sentiment,
+        client
+    )
+    st.markdown(ai_text)
+
+    st.markdown("### 🧠 Market Sentiment")
+    st.progress((sentiment + 1) / 2)
+    if sentiment > 0.1:
+        st.success(f"Positive ({sentiment:.2f})")
+    elif sentiment < -0.1:
+        st.error(f"Negative ({sentiment:.2f})")
+    else:
+        st.info(f"Neutral ({sentiment:.2f})")
+
+# =============================
+# 9. NEWS SECTION
+# =============================
+st.markdown("---")
+st.subheader("📰 Latest Relevant News")
+
+if headlines:
+    for i, h in enumerate(headlines, 1):
+        st.write(f"{i}. {h}")
+else:
+    st.caption("No recent headlines available.")
+
+# =============================
+# 10. DISCLAIMER
+# =============================
+st.markdown("---")
+st.caption(
+    "⚠️ Disclaimer: This dashboard is for educational purposes only and does not constitute financial advice."
+)
